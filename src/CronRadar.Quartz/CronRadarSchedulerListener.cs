@@ -24,8 +24,6 @@ namespace CronRadar.Quartz
 
         private readonly IScheduler _scheduler;
         private readonly string? _apiKey;
-        // One reconcile at a time, so a slow request never lands after a newer job list.
-        private readonly SemaphoreSlim _reconcileGate = new SemaphoreSlim(1, 1);
         private int _changeReconcilePending;
 
         public CronRadarSchedulerListener(IScheduler scheduler, string? apiKey)
@@ -48,7 +46,11 @@ namespace CronRadar.Quartz
             try
             {
                 await Task.Delay(ChangeDebounce).ConfigureAwait(false);
-                await ReconcileExclusiveAsync(clearPendingChange: true, CancellationToken.None).ConfigureAwait(false);
+                // Cleared before the job list is read, so a change made from here on schedules another reconcile.
+                Interlocked.Exchange(ref _changeReconcilePending, 0);
+                // A scheduler going away has no job list left to declare.
+                if (IsShuttingDown()) return;
+                await CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -60,26 +62,18 @@ namespace CronRadar.Quartz
             }
         }
 
-        private async Task ReconcileExclusiveAsync(bool clearPendingChange, CancellationToken cancellationToken)
-        {
-            await _reconcileGate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                // Cleared before the job list is read, so a change made from here on schedules another reconcile.
-                if (clearPendingChange) Interlocked.Exchange(ref _changeReconcilePending, 0);
-                await CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                _reconcileGate.Release();
-            }
-        }
+#if QUARTZ4
+        private bool IsShuttingDown()
+            => _scheduler.Status == SchedulerStatus.ShuttingDown || _scheduler.Status == SchedulerStatus.Shutdown;
+#else
+        private bool IsShuttingDown() => _scheduler.IsShutdown;
+#endif
 
 #if QUARTZ4
         // Every ISchedulerListener member has a default in Quartz 4, and a callback without the
         // leading IScheduler parameter compiles but is never called.
         public QuartzTask SchedulerStarted(IScheduler scheduler, CancellationToken cancellationToken = default)
-            => new QuartzTask(ReconcileExclusiveAsync(clearPendingChange: false, cancellationToken));
+            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
 
         public QuartzTask JobAdded(IScheduler scheduler, IJobDetail jobDetail, CancellationToken cancellationToken = default)
             => ReconcileAfterChange();
@@ -88,7 +82,7 @@ namespace CronRadar.Quartz
             => ReconcileAfterChange();
 #else
         public QuartzTask SchedulerStarted(CancellationToken cancellationToken = default)
-            => ReconcileExclusiveAsync(clearPendingChange: false, cancellationToken);
+            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
 
         public QuartzTask JobAdded(IJobDetail jobDetail, CancellationToken cancellationToken = default)
             => ReconcileAfterChange();
