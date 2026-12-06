@@ -182,7 +182,7 @@ What this looks like at runtime:
 
 ### Jobs aren't showing up in the CronRadar dashboard
 
-1. **Confirm `await scheduler.MonitorAll()` is called *after* you've scheduled jobs and *before* (or after, fine either way) `Start()`.** Jobs added after `MonitorAll()` are also caught by the live listener.
+1. **Confirm `await scheduler.MonitorAll()` is called *after* you've scheduled jobs and *before* (or after, fine either way) `Start()`.** Jobs added or deleted after `MonitorAll()` are also caught by the live listener: about 2 seconds after a change, it reconciles once in the background, covering every change made in that time.
 2. **Confirm `CRONRADAR_API_KEY` is set.** Check process env, not just shell env.
 3. **Verify outbound HTTPS to `https://cron.life`.** If your environment has restricted egress, allowlist it.
 4. **Set `CRONRADAR_DEBUG=true`** and re-run; you'll see every request and response.

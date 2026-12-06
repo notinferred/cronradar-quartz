@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using Quartz;
 using Xunit;
@@ -91,6 +92,69 @@ public class GoldenPathTests
         Assert.Contains(requests, r => r.Path.Contains("reports-nightly-report") && r.Path.Contains("/start"));
         Assert.Contains(requests, r => r.Path.Contains("reports-nightly-report") && r.Path.Contains("/complete"));
         Assert.Contains(requests, r => r.Path.Contains("reports-broken-export") && r.Path.Contains("/fail"));
+    }
+
+    private sealed class BatchJob : IJob
+    {
+        public ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task A_burst_of_added_jobs_is_reconciled_once_with_every_job()
+    {
+        const int addedJobs = 25;
+        var requests = new ConcurrentQueue<(string Path, string Body)>();
+        var everyJobSynced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = StartServer(requests, out var baseUrl, onRequest: () =>
+        {
+            if (requests.Any(r => r.Path.Contains("/sync") && r.Body.Contains($"batch-{addedJobs - 1}\"")))
+                everyJobSynced.TrySetResult();
+        });
+        Environment.SetEnvironmentVariable("CRONRADAR_BASE_URL", baseUrl);
+        Environment.SetEnvironmentVariable("CRONRADAR_API_KEY", "ck_app_local_test");
+        ResetProcessWideState();
+
+        var scheduler = await QuartzSchedulerBuilder.Create(_ => { }).BuildScheduler();
+        try
+        {
+            await scheduler.MonitorAll();
+            await scheduler.Start();
+            await WaitUntil(() => requests.Any(r => r.Path.Contains("/sync")));
+            var syncsBeforeBurst = requests.Count(r => r.Path.Contains("/sync"));
+
+            for (var i = 0; i < addedJobs; i++)
+            {
+                var job = JobBuilder.Create<BatchJob>().WithIdentity($"batch-{i}", "batch").Build();
+                var trigger = TriggerBuilder.Create().WithIdentity($"batch-{i}-trigger", "batch").WithCronSchedule(NightlyCron).Build();
+                await scheduler.ScheduleJob(job, trigger);
+            }
+
+            await everyJobSynced.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(CronRadarListenerDebounce + TimeSpan.FromSeconds(1));
+            var burstSyncs = requests.Where(r => r.Path.Contains("/sync")).Skip(syncsBeforeBurst).ToList();
+            Assert.Single(burstSyncs);
+            for (var i = 0; i < addedJobs; i++)
+                Assert.Contains($"batch-{i}\"", burstSyncs[0].Body);
+        }
+        finally
+        {
+            await scheduler.Shutdown();
+            ResetProcessWideState();
+        }
+    }
+
+    // Initialization and the HTTP client are once per process, so a test that points them at its own server resets them.
+    private static void ResetProcessWideState()
+    {
+        typeof(CronRadar).GetField("_httpClient", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, null);
+        typeof(QuartzExtensions).GetField("_initialized", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, false);
+    }
+
+    private static readonly TimeSpan CronRadarListenerDebounce = TimeSpan.FromSeconds(2);
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        while (!condition()) await Task.Delay(20);
     }
 
     private static HttpListener StartServer(ConcurrentQueue<(string Path, string Body)> requests, out string baseUrl, Action onRequest)

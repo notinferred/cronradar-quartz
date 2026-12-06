@@ -12,13 +12,21 @@ namespace CronRadar.Quartz
 {
     /// <summary>
     /// Reconciles the full schedule to CronRadar as soon as the scheduler starts (all
-    /// jobs are registered by then), giving dead-man coverage at t=0. Ongoing heartbeat
-    /// and drift reflection are handled by the periodic reconcile job.
+    /// jobs are registered by then), giving dead-man coverage at t=0. Jobs added or
+    /// deleted later are reflected by one reconcile per burst of changes, run off the
+    /// scheduler's thread. Ongoing heartbeat and drift reflection are handled by the
+    /// periodic reconcile job.
     /// </summary>
     internal sealed class CronRadarSchedulerListener : ISchedulerListener
     {
+        // Long enough to gather a loop of AddJob/DeleteJob calls into one reconcile.
+        internal static readonly TimeSpan ChangeDebounce = TimeSpan.FromSeconds(2);
+
         private readonly IScheduler _scheduler;
         private readonly string? _apiKey;
+        // One reconcile at a time, so a slow request never lands after a newer job list.
+        private readonly SemaphoreSlim _reconcileGate = new SemaphoreSlim(1, 1);
+        private int _changeReconcilePending;
 
         public CronRadarSchedulerListener(IScheduler scheduler, string? apiKey)
         {
@@ -26,30 +34,67 @@ namespace CronRadar.Quartz
             _apiKey = apiKey;
         }
 
+        private QuartzTask ReconcileAfterChange()
+        {
+            if (Interlocked.Exchange(ref _changeReconcilePending, 1) == 0)
+            {
+                _ = Task.Run(ReconcileAfterDebounceAsync);
+            }
+            return QuartzTask.CompletedTask;
+        }
+
+        private async Task ReconcileAfterDebounceAsync()
+        {
+            try
+            {
+                await Task.Delay(ChangeDebounce).ConfigureAwait(false);
+                await ReconcileExclusiveAsync(clearPendingChange: true, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Exchange(ref _changeReconcilePending, 0);
+                if (CronRadar.DebugLoggingEnabled)
+                {
+                    Console.Error.WriteLine($"[CronRadar.Quartz] Reconcile after job change failed: {ex.Message}");
+                }
+            }
+        }
+
+        private async Task ReconcileExclusiveAsync(bool clearPendingChange, CancellationToken cancellationToken)
+        {
+            await _reconcileGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                // Cleared before the job list is read, so a change made from here on schedules another reconcile.
+                if (clearPendingChange) Interlocked.Exchange(ref _changeReconcilePending, 0);
+                await CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _reconcileGate.Release();
+            }
+        }
+
 #if QUARTZ4
         // Every ISchedulerListener member has a default in Quartz 4, and a callback without the
         // leading IScheduler parameter compiles but is never called.
         public QuartzTask SchedulerStarted(IScheduler scheduler, CancellationToken cancellationToken = default)
-            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
+            => new QuartzTask(ReconcileExclusiveAsync(clearPendingChange: false, cancellationToken));
 
-        // Declaration is idempotent, so reflecting add/remove promptly is safe.
         public QuartzTask JobAdded(IScheduler scheduler, IJobDetail jobDetail, CancellationToken cancellationToken = default)
-            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
+            => ReconcileAfterChange();
 
         public QuartzTask JobDeleted(IScheduler scheduler, JobKey jobKey, CancellationToken cancellationToken = default)
-            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
+            => ReconcileAfterChange();
 #else
         public QuartzTask SchedulerStarted(CancellationToken cancellationToken = default)
-        {
-            return CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
-        }
+            => ReconcileExclusiveAsync(clearPendingChange: false, cancellationToken);
 
-        // Declaration is idempotent, so reflecting add/remove promptly is safe.
         public QuartzTask JobAdded(IJobDetail jobDetail, CancellationToken cancellationToken = default)
-            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
+            => ReconcileAfterChange();
 
         public QuartzTask JobDeleted(JobKey jobKey, CancellationToken cancellationToken = default)
-            => CronRadarReconciler.ReconcileAsync(_scheduler, _apiKey, cancellationToken);
+            => ReconcileAfterChange();
 
         // Remaining members are not relevant to declaration.
         public QuartzTask JobScheduled(ITrigger trigger, CancellationToken cancellationToken = default) => QuartzTask.CompletedTask;
