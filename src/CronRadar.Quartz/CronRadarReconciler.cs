@@ -24,7 +24,23 @@ namespace CronRadar.Quartz
         private const string Source = "quartz";
         private const string Version = "0.2.1";
 
+        // Every reconcile, periodic or after a change, runs one at a time, so a slow request never lands after a newer job list.
+        private static readonly SemaphoreSlim ReconcileGate = new SemaphoreSlim(1, 1);
+
         public static async QuartzTask ReconcileAsync(IScheduler scheduler, string? apiKey, CancellationToken cancellationToken = default)
+        {
+            await ReconcileGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await DeclareAllAsync(scheduler, apiKey, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReconcileGate.Release();
+            }
+        }
+
+        private static async Task DeclareAllAsync(IScheduler scheduler, string? apiKey, CancellationToken cancellationToken)
         {
             try
             {
