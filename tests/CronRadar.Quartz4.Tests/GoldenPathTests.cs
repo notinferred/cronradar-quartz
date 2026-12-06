@@ -36,7 +36,14 @@ public class GoldenPathTests
     public async Task MonitorAll_declares_the_translated_schedule_and_reports_the_run()
     {
         var requests = new ConcurrentQueue<(string Path, string Body)>();
-        using var listener = StartServer(requests, out var baseUrl);
+        var allReported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = StartServer(requests, out var baseUrl, onRequest: () =>
+        {
+            if (requests.Any(r => r.Path.Contains("/complete"))
+                && requests.Any(r => r.Path.Contains("/fail"))
+                && requests.Any(r => r.Path.Contains("/sync") && r.Body.Contains("broken")))
+                allReported.TrySetResult();
+        });
         Environment.SetEnvironmentVariable("CRONRADAR_BASE_URL", baseUrl);
         Environment.SetEnvironmentVariable("CRONRADAR_API_KEY", "ck_app_local_test");
 
@@ -62,9 +69,15 @@ public class GoldenPathTests
             await scheduler.TriggerJob(brokenJob.Key);
 
             await JobFinished.Task;
-            await WaitFor(() => requests.Any(r => r.Path.Contains("/complete"))
-                && requests.Any(r => r.Path.Contains("/fail"))
-                && requests.Any(r => r.Path.Contains("/sync") && r.Body.Contains("broken")));
+            try
+            {
+                await allReported.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (TimeoutException)
+            {
+                var received = requests.IsEmpty ? "nothing" : string.Join(", ", requests.Select(r => r.Path));
+                Assert.Fail($"Expected a /complete ping, a /fail ping and a /sync naming the broken job within 10 s; received: {received}");
+            }
         }
         finally
         {
@@ -80,13 +93,7 @@ public class GoldenPathTests
         Assert.Contains(requests, r => r.Path.Contains("reports-broken-export") && r.Path.Contains("/fail"));
     }
 
-    private static async Task WaitFor(Func<bool> condition)
-    {
-        while (!condition())
-            await Task.Delay(25);
-    }
-
-    private static HttpListener StartServer(ConcurrentQueue<(string Path, string Body)> requests, out string baseUrl)
+    private static HttpListener StartServer(ConcurrentQueue<(string Path, string Body)> requests, out string baseUrl, Action onRequest)
     {
         var probe = new TcpListener(IPAddress.Loopback, 0);
         probe.Start();
@@ -106,6 +113,7 @@ public class GoldenPathTests
                 catch (Exception) when (!listener.IsListening) { return; }
                 using var reader = new StreamReader(context.Request.InputStream, Encoding.UTF8);
                 requests.Enqueue((context.Request.Url!.PathAndQuery, await reader.ReadToEndAsync()));
+                onRequest();
                 context.Response.StatusCode = 200;
                 await context.Response.OutputStream.WriteAsync("{}"u8.ToArray());
                 context.Response.Close();
