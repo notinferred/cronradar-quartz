@@ -69,7 +69,15 @@ public class GoldenPathTests
             await scheduler.TriggerJob(brokenJob.Key);
 
             await JobFinished.Task;
-            await allReported.Task;
+            try
+            {
+                await allReported.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch (TimeoutException)
+            {
+                var received = requests.IsEmpty ? "nothing" : string.Join(", ", requests.Select(r => r.Path));
+                Assert.Fail($"Expected a /complete ping, a /fail ping and a /sync naming the broken job within 10 s; received: {received}");
+            }
         }
         finally
         {
