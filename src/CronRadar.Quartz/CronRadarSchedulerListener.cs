@@ -4,6 +4,7 @@ using QuartzTask = System.Threading.Tasks.ValueTask;
 using QuartzTask = System.Threading.Tasks.Task;
 #endif
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Quartz;
@@ -19,12 +20,17 @@ namespace CronRadar.Quartz
     /// </summary>
     internal sealed class CronRadarSchedulerListener : ISchedulerListener
     {
-        // Long enough to gather a loop of AddJob/DeleteJob calls into one reconcile.
+        // Quiet time after the last change before reconciling, so a loop of AddJob/DeleteJob calls
+        // becomes one reconcile however long the loop takes.
         internal static readonly TimeSpan ChangeDebounce = TimeSpan.FromSeconds(2);
+
+        // Upper bound from the first change, so changes that never pause still reconcile.
+        internal static readonly TimeSpan ChangeDebounceMax = TimeSpan.FromSeconds(30);
 
         private readonly IScheduler _scheduler;
         private readonly string? _apiKey;
         private int _changeReconcilePending;
+        private long _changeCount;
 
         public CronRadarSchedulerListener(IScheduler scheduler, string? apiKey)
         {
@@ -34,6 +40,7 @@ namespace CronRadar.Quartz
 
         private QuartzTask ReconcileAfterChange()
         {
+            Interlocked.Increment(ref _changeCount);
             if (Interlocked.Exchange(ref _changeReconcilePending, 1) == 0)
             {
                 _ = Task.Run(ReconcileAfterDebounceAsync);
@@ -45,7 +52,13 @@ namespace CronRadar.Quartz
         {
             try
             {
-                await Task.Delay(ChangeDebounce).ConfigureAwait(false);
+                var sinceFirstChange = Stopwatch.StartNew();
+                long seenChanges;
+                do
+                {
+                    seenChanges = Interlocked.Read(ref _changeCount);
+                    await Task.Delay(ChangeDebounce).ConfigureAwait(false);
+                } while (seenChanges != Interlocked.Read(ref _changeCount) && sinceFirstChange.Elapsed < ChangeDebounceMax);
                 // Cleared before the job list is read, so a change made from here on schedules another reconcile.
                 Interlocked.Exchange(ref _changeReconcilePending, 0);
                 // A scheduler going away has no job list left to declare.
