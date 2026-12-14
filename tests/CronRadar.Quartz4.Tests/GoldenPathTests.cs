@@ -119,8 +119,7 @@ public class GoldenPathTests
         {
             await scheduler.MonitorAll();
             await scheduler.Start();
-            await WaitUntil(() => requests.Any(r => r.Path.Contains("/sync")));
-            var syncsBeforeBurst = requests.Count(r => r.Path.Contains("/sync"));
+            var syncsBeforeBurst = await WaitForStartupSyncsToSettle(requests);
 
             for (var i = 0; i < addedJobs; i++)
             {
@@ -143,6 +142,81 @@ public class GoldenPathTests
         }
     }
 
+    [Fact(Timeout = 30_000)]
+    public async Task A_burst_of_added_jobs_that_outlasts_one_debounce_is_still_reconciled_once()
+    {
+        const int addedJobs = 3;
+        var requests = new ConcurrentQueue<(string Path, string Body)>();
+        using var listener = StartServer(requests, out var baseUrl, onRequest: () => { });
+        Environment.SetEnvironmentVariable("CRONRADAR_BASE_URL", baseUrl);
+        Environment.SetEnvironmentVariable("CRONRADAR_API_KEY", "ck_app_local_test");
+        ResetProcessWideState();
+
+        var scheduler = await QuartzSchedulerBuilder.Create(_ => { }).BuildScheduler();
+        try
+        {
+            await scheduler.MonitorAll();
+            await scheduler.Start();
+            var syncsBeforeBurst = await WaitForStartupSyncsToSettle(requests);
+
+            // Each gap is shorter than the debounce, the whole burst is longer than it.
+            for (var i = 0; i < addedJobs; i++)
+            {
+                var job = JobBuilder.Create<BatchJob>().WithIdentity($"slow-{i}", "slow").Build();
+                var trigger = TriggerBuilder.Create().WithIdentity($"slow-{i}-trigger", "slow").WithCronSchedule(NightlyCron).Build();
+                await scheduler.ScheduleJob(job, trigger);
+                await Task.Delay(CronRadarListenerDebounce * 0.6);
+            }
+
+            await Task.Delay(CronRadarListenerDebounce + TimeSpan.FromSeconds(1));
+            var burstSyncs = requests.Where(r => r.Path.Contains("/sync")).Skip(syncsBeforeBurst).ToList();
+            Assert.Single(burstSyncs);
+            for (var i = 0; i < addedJobs; i++)
+                Assert.Contains($"slow-{i}\"", burstSyncs[0].Body);
+        }
+        finally
+        {
+            await scheduler.Shutdown();
+            ResetProcessWideState();
+        }
+    }
+
+    [Fact(Timeout = 45_000)]
+    public async Task Changes_that_never_pause_are_still_reconciled_within_the_maximum_wait()
+    {
+        var requests = new ConcurrentQueue<(string Path, string Body)>();
+        using var listener = StartServer(requests, out var baseUrl, onRequest: () => { });
+        Environment.SetEnvironmentVariable("CRONRADAR_BASE_URL", baseUrl);
+        Environment.SetEnvironmentVariable("CRONRADAR_API_KEY", "ck_app_local_test");
+        ResetProcessWideState();
+
+        var scheduler = await QuartzSchedulerBuilder.Create(_ => { }).BuildScheduler();
+        try
+        {
+            await scheduler.MonitorAll();
+            await scheduler.Start();
+
+            // A job every second never leaves a 2 s quiet gap, so only the cap can trigger the sync naming them.
+            var deadline = DateTime.UtcNow + CronRadarListenerDebounceMax + TimeSpan.FromSeconds(3);
+            var i = 0;
+            while (!requests.Any(r => r.Path.Contains("/sync") && r.Body.Contains("steady-0\"")) && DateTime.UtcNow < deadline)
+            {
+                var job = JobBuilder.Create<BatchJob>().WithIdentity($"steady-{i}", "steady").Build();
+                var trigger = TriggerBuilder.Create().WithIdentity($"steady-{i}-trigger", "steady").WithCronSchedule(NightlyCron).Build();
+                await scheduler.ScheduleJob(job, trigger);
+                i++;
+                await Task.Delay(TimeSpan.FromSeconds(1));
+            }
+
+            Assert.Contains(requests, r => r.Path.Contains("/sync") && r.Body.Contains("steady-0\""));
+        }
+        finally
+        {
+            await scheduler.Shutdown();
+            ResetProcessWideState();
+        }
+    }
+
     // Initialization and the HTTP client are once per process, so a test that points them at its own server resets them.
     private static void ResetProcessWideState()
     {
@@ -151,6 +225,21 @@ public class GoldenPathTests
     }
 
     private static readonly TimeSpan CronRadarListenerDebounce = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan CronRadarListenerDebounceMax = TimeSpan.FromSeconds(30);
+
+    // Starting syncs more than once (scheduler start, the heartbeat job, the change after it was added), so a burst only starts once those have landed.
+    private static async Task<int> WaitForStartupSyncsToSettle(ConcurrentQueue<(string Path, string Body)> requests)
+    {
+        await WaitUntil(() => requests.Any(r => r.Path.Contains("/sync")));
+        var count = requests.Count(r => r.Path.Contains("/sync"));
+        while (true)
+        {
+            await Task.Delay(CronRadarListenerDebounce + TimeSpan.FromSeconds(1));
+            var now = requests.Count(r => r.Path.Contains("/sync"));
+            if (now == count) return count;
+            count = now;
+        }
+    }
 
     private static async Task WaitUntil(Func<bool> condition)
     {
