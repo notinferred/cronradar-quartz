@@ -12,7 +12,7 @@ Built on top of the [`CronRadar`](https://www.nuget.org/packages/CronRadar) base
 dotnet add package CronRadar.Quartz
 ```
 
-Targets `netstandard2.0` and `net6.0` through `net10.0`. On .NET 10 it uses Quartz.NET 4; on every earlier target it uses Quartz.NET 3.13+. If you stay on Quartz.NET 3 on .NET 10, keep `CronRadar.Quartz` at 0.1.1.
+The package targets .NET Standard 2.0 and .NET 6 through .NET 11. On .NET 10 and 11 it uses Quartz.NET 4. Earlier targets use Quartz.NET 3.13 or later. If you stay on Quartz.NET 3 on .NET 10 or 11, keep CronRadar.Quartz at 0.1.1.
 
 ## Setup
 
@@ -45,7 +45,7 @@ await scheduler.Start();
 
 ### Creating a scheduler
 
-On .NET 10, build a Quartz.NET 4 scheduler with `QuartzSchedulerBuilder`.
+On .NET 10 or 11, build a Quartz.NET 4 scheduler with `QuartzSchedulerBuilder`.
 
 ```csharp
 using Quartz;
