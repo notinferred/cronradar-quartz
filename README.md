@@ -4,7 +4,7 @@
 
 Auto-discovery for Quartz.NET jobs. Add one line after building your scheduler — every triggered job is registered with CronRadar, watched against its trigger schedule, and alerted on if it fails or misses a run.
 
-Built on top of the [`CronRadar`](https://www.nuget.org/packages/CronRadar) base SDK. Quartz.NET 3.x supported.
+Built on top of the [`CronRadar`](https://www.nuget.org/packages/CronRadar) base SDK. Your target framework selects Quartz.NET 3 or Quartz.NET 4.
 
 ## Install
 
@@ -12,7 +12,7 @@ Built on top of the [`CronRadar`](https://www.nuget.org/packages/CronRadar) base
 dotnet add package CronRadar.Quartz
 ```
 
-Targets `net6.0` through `net10.0`. On .NET 10 it uses Quartz.NET 4; on earlier frameworks it uses Quartz.NET 3.13+. If you stay on Quartz.NET 3 on .NET 10, keep `CronRadar.Quartz` at 0.1.1.
+Targets `netstandard2.0` and `net6.0` through `net10.0`. On .NET 10 it uses Quartz.NET 4; on every earlier target it uses Quartz.NET 3.13+. If you stay on Quartz.NET 3 on .NET 10, keep `CronRadar.Quartz` at 0.1.1.
 
 ## Setup
 
@@ -32,10 +32,41 @@ The Quartz integration runs once at scheduler startup and listens to every job e
 
 ## Quickstart
 
-Call `MonitorAll()` on your `IScheduler` after registering jobs and before `Start()`:
+Call `MonitorAll()` on your `IScheduler` after registering jobs and before `Start()`.
+
+For an existing scheduler, import `CronRadar.Quartz` at the top of the file and insert the monitoring call immediately before your existing start call.
+
+```csharp
+using CronRadar.Quartz;
+
+await scheduler.MonitorAll();
+await scheduler.Start();
+```
+
+### Creating a scheduler
+
+On .NET 10, build a Quartz.NET 4 scheduler with `QuartzSchedulerBuilder`.
 
 ```csharp
 using Quartz;
+using CronRadar.Quartz;
+
+IScheduler scheduler = await QuartzSchedulerBuilder.Create(_ => { }).BuildScheduler();
+
+// register your jobs and triggers as usual
+await scheduler.ScheduleJob(myJob, myTrigger);
+
+// hook CronRadar in
+await scheduler.MonitorAll();
+
+await scheduler.Start();
+```
+
+Quartz.NET 3 (`netstandard2.0` and `net6.0` through `net9.0`):
+
+```csharp
+using Quartz;
+using Quartz.Impl;
 using CronRadar.Quartz;
 
 var schedulerFactory = new StdSchedulerFactory();
@@ -76,6 +107,8 @@ public class CronRadarBootstrap : IHostedService
 ```
 
 ## Annotations
+
+The job examples below use the Quartz.NET 3 signature. On Quartz.NET 4, `IJob.Execute` is `ValueTask Execute(IJobExecutionContext context, CancellationToken cancellationToken)`; the attributes are the same.
 
 ### Opt out of monitoring per-job
 
