@@ -1,15 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>netstandard2.0;net6.0;net7.0;net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>netstandard2.0;net6.0;net7.0;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
 
     <!-- Package Information -->
     <PackageId>CronRadar.Quartz</PackageId>
-    <Version>0.2.2</Version>
-    <AssemblyVersion>0.2.2.0</AssemblyVersion>
-    <FileVersion>0.2.2.0</FileVersion>
+    <Version>0.2.3</Version>
+    <AssemblyVersion>0.2.3.0</AssemblyVersion>
+    <FileVersion>0.2.3.0</FileVersion>
     <Authors>CronRadar</Authors>
     <Company>CronRadar</Company>
     <PackageLicenseFile>LICENSE</PackageLicenseFile>
@@ -21,7 +21,7 @@
     <PackageTags>cronradar;quartz;quartz.net;scheduled-jobs;monitoring;missed-jobs;failed-jobs;stuck-jobs;alerts</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <PackageReleaseNotes>Reconcile bursts of scheduler changes once, in order, after the last change.</PackageReleaseNotes>
+    <PackageReleaseNotes>Add a .NET 11 target with Quartz 4, retaining Quartz 3 on .NET 9 and earlier.</PackageReleaseNotes>
     <RepositoryType>git</RepositoryType>
 
     <!-- Build Configuration -->
@@ -31,17 +31,17 @@
   </PropertyGroup>
 
   <!-- Quartz 4 requires .NET 10 and is binary-incompatible with Quartz 3, so the target framework selects the Quartz major. -->
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0'">
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net10.0' Or '$(TargetFramework)' == 'net11.0'">
     <DefineConstants>$(DefineConstants);QUARTZ4</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\..\cronradar-dotnet\src\CronRadar\CronRadar.csproj" />
-    <PackageReference Include="Quartz" Version="4.7.2" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageReference Include="Quartz" Version="4.7.2" Condition="'$(TargetFramework)' == 'net10.0' Or '$(TargetFramework)' == 'net11.0'" />
     <!-- 3.13.0 is the first Quartz whose dependency tree has no known vulnerabilities: 3.0.x pulls
          System.Data.SqlClient (GHSA-98g6-xh36-x2p7), 3.1.x Microsoft.Data.SqlClient 2.0.0, and through
          3.12 System.Configuration.ConfigurationManager reaches System.Drawing.Common 4.7.0 (GHSA-rxg9-xrhp-64gj) -->
-    <PackageReference Include="Quartz" Version="3.13.0" Condition="'$(TargetFramework)' != 'net10.0'" />
+    <PackageReference Include="Quartz" Version="3.13.0" Condition="'$(TargetFramework)' != 'net10.0' And '$(TargetFramework)' != 'net11.0'" />
   </ItemGroup>
 
   <ItemGroup>
