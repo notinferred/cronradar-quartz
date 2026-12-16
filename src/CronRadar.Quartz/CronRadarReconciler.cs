@@ -22,7 +22,7 @@ namespace CronRadar.Quartz
     internal static class CronRadarReconciler
     {
         private const string Source = "quartz";
-        private const string Version = "0.2.1";
+        private const string Version = "0.2.2";
 
         // Every reconcile, periodic or after a change, runs one at a time, so a slow request never lands after a newer job list.
         private static readonly SemaphoreSlim ReconcileGate = new SemaphoreSlim(1, 1);
